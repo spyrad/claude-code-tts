@@ -133,6 +133,10 @@ The Python package stays; remove it with `python -m pip uninstall edge-tts`.
 - **Always the robotic voice:** the online voice failed. See the log
   `%TEMP%\claude-tts\speak.log` - `fallback sapi` lines tell why. Common causes: no
   internet, a proxy that needs a login, or Python missing.
+- **Robotic voice although you are online** (`fallback sapi at chunk 1/...` right away):
+  most often Microsoft changed its speech service and the installed edge-tts is too old -
+  it then fails with `403`. Re-run the installer (it updates edge-tts), or run
+  `python -m pip install --user --upgrade edge-tts`.
 - **A hotkey does nothing:** another program uses the same keys. Re-run the installer
   with e.g. `-StopHotkey CTRL+ALT+Q` (or `-ReplayHotkey` / `-ToggleHotkey`); it warns about
   clashes it can see.

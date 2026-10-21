@@ -732,14 +732,14 @@ function Invoke-Install {
             Write-Step OK "Certificate bundle: $bundle (incl. $rootCount Windows root certificates)"
 
             $ErrorActionPreference = 'Continue'
-            $pipOutput = & $python -m pip install --user --disable-pip-version-check --no-warn-script-location --cert $bundle edge-tts 2>&1
+            $pipOutput = & $python -m pip install --user --disable-pip-version-check --no-warn-script-location --cert $bundle --upgrade edge-tts 2>&1
             $pipExit = $LASTEXITCODE
             $ErrorActionPreference = 'Stop'
             if ($pipExit -ne 0) {
                 Write-Step WARN 'edge-tts could not be installed - the offline voice reads for now. Last pip messages:'
                 $pipOutput | Select-Object -Last 3 | ForEach-Object { Write-Host "         $_" -ForegroundColor Yellow }
             } else {
-                Write-Step OK 'edge-tts installed'
+                Write-Step OK 'edge-tts installed (latest version)'
                 $testDir = Join-Path $env:TEMP 'claude-tts-install'
                 New-Item -ItemType Directory -Force $testDir | Out-Null
                 $sentence = if ($TestSentence.ContainsKey($language)) { $TestSentence[$language] } else { $TestSentence['en'] }
