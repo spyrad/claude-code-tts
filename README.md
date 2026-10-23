@@ -6,7 +6,9 @@ Makes [Claude Code](https://claude.com/claude-code) read its answers aloud on Wi
   **automatic fallback** to an offline Windows voice when there is no internet, no Python,
   or the service does not answer within 10 seconds.
 - Reads the **prose** of each answer: code blocks and long paths are skipped, table rows
-  are read as sentences, headings and list items get a short pause.
+  are read as sentences, headings and list items get a short pause. Check and cross marks
+  are read as "done"/"open" in the voice's language; other emoji and the `#` before numbers
+  are left out.
 - **Stops by itself** when you send the next message, or anytime with **Ctrl+Alt+S**.
 - **Reads the last answer again** with **Ctrl+Alt+R**, and turns read-aloud **on or off**
   with **Ctrl+Alt+T** (a short spoken "on"/"off" confirms it).

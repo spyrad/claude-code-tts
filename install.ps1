@@ -100,6 +100,12 @@ $Announcements = @{
     'en' = @{ on = 'Read-aloud on.'; off = 'Read-aloud off.'; empty = 'Nothing to repeat.' }
 }
 
+# status symbols read as words, in the language of the configured voice (other emoji are dropped)
+$SymbolWords = @{
+    'de' = @{ done = 'erledigt'; open = 'offen' }
+    'en' = @{ done = 'done'; open = 'open' }
+}
+
 function Write-Log([string]$message) {
     New-Item -ItemType Directory -Force $StateDir -ErrorAction SilentlyContinue | Out-Null
     Add-Content -Path $LogFile -Value ('{0:yyyy-MM-dd HH:mm:ss}  {1}' -f (Get-Date), $message) -ErrorAction SilentlyContinue
@@ -158,6 +164,13 @@ function Get-SpokenText([string]$markdown) {
         if ($m.Groups[1].Value.Length -le 30) { $m.Groups[1].Value } else { '' }
     })
     $t = $t -replace '\[([^\]]+)\]\([^)]+\)', '$1'
+    # check/cross marks become words; remaining emoji and '#' before numbers are not spoken
+    $language = ($EdgeVoice -split '-')[0]
+    if (-not $SymbolWords.ContainsKey($language)) { $language = 'en' }
+    $t = $t -replace '[\u2705\u2714\u2611]\uFE0F?', (' ' + $SymbolWords[$language].done + ' ')
+    $t = $t -replace '[\u274C\u2716\u274E]\uFE0F?', (' ' + $SymbolWords[$language].open + ' ')
+    $t = $t -replace '[\uD83C-\uD83E][\uDC00-\uDFFF]|[\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]', ''
+    $t = $t -replace '(?<![\w#])#(?=\d)', ''
     $t = $t -replace 'https?://\S+', ''
 
     $tableSeparator = '^\s*\|?[\s:|-]*-{3,}[\s:|-]*$'
