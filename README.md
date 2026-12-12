@@ -5,9 +5,13 @@ Makes [Claude Code](https://claude.com/claude-code) read its answers aloud on Wi
 - **Natural online voice** via [edge-tts](https://github.com/rany2/edge-tts), with an
   **automatic fallback** to an offline Windows voice when there is no internet, no Python,
   or the service does not answer within 10 seconds.
+- **Speaks German, English and Polish natively:** each paragraph is checked for its language
+  and read with a female voice of that language - also within one answer, e.g. a German
+  explanation around a Polish draft. Headings, short lines and tables follow the paragraphs
+  around them.
 - Reads the **prose** of each answer: code blocks and long paths are skipped, table rows
   are read as sentences, headings and list items get a short pause. Check and cross marks
-  are read as "done"/"open" in the voice's language; other emoji and the `#` before numbers
+  are read as "done"/"open" in the paragraph's language; other emoji and the `#` before numbers
   are left out.
 - **Stops by itself** when you send the next message, or anytime with **Ctrl+Alt+S**.
 - **Reads the last answer again** with **Ctrl+Alt+R**, and turns read-aloud **on or off**
@@ -41,7 +45,7 @@ Append options to the one-liner (or to `install.cmd`):
 
 | Option | Effect |
 |--------|--------|
-| `-Voice <name>` | Online voice, e.g. `en-US-AriaNeural`, `en-GB-SoniaNeural`, `de-DE-KatjaNeural`. Default: English, or German if Windows runs in German. List all voices: `python -m edge_tts --list-voices` |
+| `-Voice <name>` | Main online voice, e.g. `en-US-AriaNeural`, `en-GB-SoniaNeural`, `de-DE-KatjaNeural`. Default: English, or German if Windows runs in German. Paragraphs in the other two languages get the voices under `voices` in `voice.json`. List all voices: `python -m edge_tts --list-voices` |
 | `-FallbackVoice <name>` | Offline Windows voice, e.g. `"Microsoft Zira Desktop"`. Default: a voice matching the language of `-Voice` |
 | `-OfflineOnly` | Windows voice only - no Python, **nothing is sent to an online service** |
 | `-StopHotkey <keys>` | Hotkey that stops the speech, default `CTRL+ALT+S` |
@@ -76,12 +80,21 @@ Prefer a button? The three hotkeys are Start menu shortcuts (`Claude stop readin
   "engine": "edge",
   "edgeVoice": "en-US-AriaNeural",
   "edgeRate": "+0%",
+  "voices": {
+    "de": "de-DE-SeraphinaMultilingualNeural",
+    "pl": "pl-PL-ZofiaNeural"
+  },
   "sapiVoice": "Microsoft Zira Desktop",
   "sapiRate": 1
 }
 ```
 
 `engine` is `edge` (online first, offline fallback) or `sapi` (offline only).
+`edgeVoice` is the main voice and reads its own language. `voices` names a voice for each
+other language; a paragraph is checked against German (`de`), English (`en`) and Polish
+(`pl`) and read with the matching voice. Remove an entry - or set `"voices": {}` - to have
+everything read by the main voice. The offline fallback uses an installed Windows voice of
+the paragraph's language if there is one (Settings > Time & language > Speech).
 `edgeRate` like `+10%` / `-10%`, `sapiRate` from `-10` to `10`.
 
 ## Privacy

@@ -8,6 +8,8 @@
 # Options:
 #   -Voice <name>          edge-tts voice, e.g. en-US-AriaNeural, de-DE-KatjaNeural
 #                          (default: picked from the Windows display language)
+#                          paragraphs in German, English or Polish get a female voice of
+#                          that language (edit "voices" in tts\voice.json to change them)
 #   -FallbackVoice <name>  offline Windows voice, e.g. "Microsoft Zira Desktop"
 #   -OfflineOnly           Windows voice only - no Python, nothing is sent to an online service
 #   -StopHotkey <keys>     global key combination that silences a running speech (default CTRL+ALT+S)
@@ -59,10 +61,18 @@ $SapiByCulture = @{
     'de-DE' = 'Microsoft Hedda Desktop'
     'en-US' = 'Microsoft Zira Desktop'
     'en-GB' = 'Microsoft Hazel Desktop'
+    'pl-PL' = 'Microsoft Paulina Desktop'
+}
+# voices for paragraphs in another language than the main voice (all female, like the defaults)
+$LanguageVoices = [ordered]@{
+    'de' = 'de-DE-SeraphinaMultilingualNeural'
+    'en' = 'en-US-AvaMultilingualNeural'
+    'pl' = 'pl-PL-ZofiaNeural'
 }
 $TestSentence = @{
     'de' = 'Claude Code kann jetzt vorlesen.'
     'en' = 'Claude Code can now read its answers aloud.'
+    'pl' = [regex]::Unescape('Claude Code mo\u017Ce teraz czyta\u0107 odpowiedzi na g\u0142os.')
 }
 
 function Write-Step([string]$level, [string]$message) {
@@ -347,7 +357,12 @@ function Invoke-Install {
     Write-Step OK "Hook script: $scriptPath"
 
     $engine = if ($OfflineOnly) { 'sapi' } else { 'edge' }
-    $voiceConfig = [ordered]@{ engine = $engine; edgeVoice = $edgeVoice; edgeRate = '+0%'; sapiVoice = $sapiVoice.Name; sapiRate = 1 }
+    $otherVoices = [ordered]@{}
+    foreach ($entry in $LanguageVoices.GetEnumerator()) {
+        if ($entry.Key -ne $language) { $otherVoices[$entry.Key] = $entry.Value }
+    }
+    $voiceConfig = [ordered]@{ engine = $engine; edgeVoice = $edgeVoice; edgeRate = '+0%'; voices = $otherVoices
+                               sapiVoice = $sapiVoice.Name; sapiRate = 1 }
     $voicePath = Join-Path $ttsDir 'voice.json'
     [IO.File]::WriteAllText($voicePath, (Format-Json ($voiceConfig | ConvertTo-Json -Compress)), $Utf8NoBom)
     Write-Step OK "Voice settings: $voicePath"

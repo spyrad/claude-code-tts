@@ -8,6 +8,8 @@
 # Options:
 #   -Voice <name>          edge-tts voice, e.g. en-US-AriaNeural, de-DE-KatjaNeural
 #                          (default: picked from the Windows display language)
+#                          paragraphs in German, English or Polish get a female voice of
+#                          that language (edit "voices" in tts\voice.json to change them)
 #   -FallbackVoice <name>  offline Windows voice, e.g. "Microsoft Zira Desktop"
 #   -OfflineOnly           Windows voice only - no Python, nothing is sent to an online service
 #   -StopHotkey <keys>     global key combination that silences a running speech (default CTRL+ALT+S)
@@ -51,7 +53,10 @@ $SpeakScript = @'
 #
 # Voices: tts\voice.json next to the hooks folder (written by the installer), e.g.
 #   { "engine": "edge", "edgeVoice": "en-US-AriaNeural", "edgeRate": "+0%",
+#     "voices": { "de": "de-DE-SeraphinaMultilingualNeural", "pl": "pl-PL-ZofiaNeural" },
 #     "sapiVoice": "Microsoft Zira Desktop", "sapiRate": 1 }
+# edgeVoice is the main voice. Each paragraph is checked for its language; a paragraph in
+# a language listed under "voices" is read with that voice.
 # Off switch: the file <claude dir>\tts-off (-Toggle creates and deletes it).
 param(
     [switch]$Stop,
@@ -68,6 +73,7 @@ $TtsDir     = Join-Path $ClaudeDir 'tts'
 $Engine    = 'edge'                       # 'edge' (natural, online) or 'sapi' (offline only)
 $EdgeVoice = 'en-US-AriaNeural'
 $EdgeRate  = '+0%'                        # e.g. '+10%' faster, '-10%' slower
+$Voices    = [ordered]@{}                 # language -> edge voice for paragraphs in other languages
 $VoiceName = 'Microsoft Zira Desktop'     # SAPI voice, also the fallback when edge fails
 $Rate      = 1      # SAPI speed: -10 (slow) .. 10 (fast)
 $MaxChars  = 3000   # safety cap for what gets spoken (~3 minutes)
@@ -84,8 +90,15 @@ if (Test-Path $configFile) {
         if ($config.edgeRate)  { $EdgeRate  = $config.edgeRate }
         if ($config.sapiVoice) { $VoiceName = $config.sapiVoice }
         if ($null -ne $config.sapiRate) { $Rate = [int]$config.sapiRate }
+        if ($config.voices) {
+            foreach ($entry in $config.voices.PSObject.Properties) {
+                if ($entry.Value) { $Voices[$entry.Name.ToLower()] = [string]$entry.Value }
+            }
+        }
     } catch { }
 }
+$DefaultLanguage = ($EdgeVoice -split '-')[0].ToLower()
+$Voices[$DefaultLanguage] = $EdgeVoice    # the main voice always reads its own language
 
 $StateDir   = Join-Path $env:TEMP 'claude-tts'
 $PidFile    = Join-Path $StateDir 'speaker.pid'
@@ -95,15 +108,31 @@ $OffFlag    = Join-Path $ClaudeDir 'tts-off'
 $EdgeScript = Join-Path $TtsDir 'edge_say.py'
 
 # short confirmations, spoken offline in the language of the configured voice
+# (non-ASCII letters as \u escapes: the installer must stay ASCII-only)
 $Announcements = @{
     'de' = @{ on = 'Vorlesen an.'; off = 'Vorlesen aus.'; empty = 'Nichts zum Wiederholen.' }
     'en' = @{ on = 'Read-aloud on.'; off = 'Read-aloud off.'; empty = 'Nothing to repeat.' }
+    'pl' = @{ on = [regex]::Unescape('Czytanie w\u0142\u0105czone.'); off = [regex]::Unescape('Czytanie wy\u0142\u0105czone.')
+              empty = [regex]::Unescape('Nie ma nic do powt\u00F3rzenia.') }
 }
 
-# status symbols read as words, in the language of the configured voice (other emoji are dropped)
+# status symbols read as words, in the language of their paragraph (other emoji are dropped)
 $SymbolWords = @{
     'de' = @{ done = 'erledigt'; open = 'offen' }
     'en' = @{ done = 'done'; open = 'open' }
+    'pl' = @{ done = 'zrobione'; open = 'otwarte' }
+}
+$DoneMark = [string][char]1   # placeholders until the paragraph's language is known
+$OpenMark = [string][char]2
+
+# language of a paragraph: frequent short words and letters typical of the language
+$LanguageHints = @{
+    'de' = @{ letters = '[\u00E4\u00F6\u00FC\u00DF]'
+              words = 'der|die|das|und|ist|nicht|ein|eine|mit|auf|f\u00FCr|ich|du|wir|sie|es|zu|den|dem|des|von|im|sind|wird|werden|auch|noch|nur|aber|oder|wenn|dass|bei|nach|aus|wie|hat|haben|kann|soll|kein|keine|schon|jetzt|hier|dann' }
+    'en' = @{ letters = $null
+              words = 'the|and|is|are|not|with|for|you|we|it|of|that|this|be|have|has|can|should|what|which|or|but|if|from|at|by|does|there|they|would|your|just|now|then|here' }
+    'pl' = @{ letters = '[\u0105\u0107\u0119\u0142\u0144\u015B\u017A\u017C]'
+              words = 'w|na|si\u0119|nie|jest|\u017Ce|jak|co|ale|czy|po|tak|od|za|dla|ten|ta|s\u0105|by\u0107|mam|mo\u017Ce|przez|ju\u017C|tylko|te\u017C|lub|jestem|mi|ci|jej|tego|tym|tej|kt\u00F3ry|kt\u00F3re' }
 }
 
 function Write-Log([string]$message) {
@@ -156,6 +185,23 @@ function Add-Period([string]$s) {
     return "$s."
 }
 
+# Returns the language of a paragraph among those with a voice, or $null when unclear.
+function Get-TextLanguage([string]$text) {
+    $best = $null; $bestScore = 0; $secondScore = 0
+    foreach ($language in $Voices.Keys) {
+        $hints = $LanguageHints[$language]
+        if (-not $hints) { continue }
+        $score = [regex]::Matches($text, "\b($($hints.words))\b", 'IgnoreCase').Count
+        if ($hints.letters) { $score += [regex]::Matches($text, $hints.letters, 'IgnoreCase').Count }
+        if ($score -gt $bestScore) { $secondScore = $bestScore; $bestScore = $score; $best = $language }
+        elseif ($score -gt $secondScore) { $secondScore = $score }
+    }
+    if ($bestScore -ge 2 -and $bestScore -gt $secondScore) { return $best }
+    return $null
+}
+
+# Turns markdown into speakable text: one line per run of paragraphs in the same language,
+# each line starting with its language tag, e.g. "[pl] ...".
 function Get-SpokenText([string]$markdown) {
     $t = $markdown -replace '(?s)```.*?```', "`n`n"
     # inline code: keep short identifiers, drop long paths/commands
@@ -164,11 +210,9 @@ function Get-SpokenText([string]$markdown) {
         if ($m.Groups[1].Value.Length -le 30) { $m.Groups[1].Value } else { '' }
     })
     $t = $t -replace '\[([^\]]+)\]\([^)]+\)', '$1'
-    # check/cross marks become words; remaining emoji and '#' before numbers are not spoken
-    $language = ($EdgeVoice -split '-')[0]
-    if (-not $SymbolWords.ContainsKey($language)) { $language = 'en' }
-    $t = $t -replace '[\u2705\u2714\u2611]\uFE0F?', (' ' + $SymbolWords[$language].done + ' ')
-    $t = $t -replace '[\u274C\u2716\u274E]\uFE0F?', (' ' + $SymbolWords[$language].open + ' ')
+    # check/cross marks become words (once the language is known); other emoji and '#' before numbers are not spoken
+    $t = $t -replace '[\u2705\u2714\u2611]\uFE0F?', " $DoneMark "
+    $t = $t -replace '[\u274C\u2716\u274E]\uFE0F?', " $OpenMark "
     $t = $t -replace '[\uD83C-\uD83E][\uDC00-\uDFFF]|[\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]', ''
     $t = $t -replace '(?<![\w#])#(?=\d)', ''
     $t = $t -replace 'https?://\S+', ''
@@ -199,9 +243,37 @@ function Get-SpokenText([string]$markdown) {
         if ($parts.Count -eq 0) { continue }
         $picked += Add-Period ($parts -join ' ')
     }
+    if ($picked.Count -eq 0) { return '' }
 
-    $text = ($picked -join ' ') -replace '\(\s*\)', '' -replace '(?<=[\w\)])\s+([.,;:!?])', '$1' -replace '\s{2,}', ' '
-    $text = $text.Trim()
+    # a paragraph with an unclear language (heading, short line, table) takes the language
+    # around it; between two different ones it prefers the main language
+    $detected = New-Object 'string[]' $picked.Count
+    for ($i = 0; $i -lt $picked.Count; $i++) { $detected[$i] = Get-TextLanguage $picked[$i] }
+    $languages = New-Object 'string[]' $picked.Count
+    $previous = $null
+    for ($i = 0; $i -lt $picked.Count; $i++) {
+        if ($detected[$i]) { $previous = $languages[$i] = $detected[$i]; continue }
+        $next = $null
+        for ($j = $i + 1; $j -lt $picked.Count -and -not $next; $j++) { $next = $detected[$j] }
+        $languages[$i] = if (-not $previous -and -not $next) { $DefaultLanguage }
+                         elseif (-not $previous) { $next }
+                         elseif (-not $next -or $previous -eq $next) { $previous }
+                         elseif ($DefaultLanguage -in @($previous, $next)) { $DefaultLanguage }
+                         else { $previous }
+    }
+    $lines = @()
+    $lastLanguage = $null
+    for ($i = 0; $i -lt $picked.Count; $i++) {
+        $current = $languages[$i]
+        $words = if ($SymbolWords.ContainsKey($current)) { $SymbolWords[$current] } else { $SymbolWords['en'] }
+        $paragraph = $picked[$i].Replace($DoneMark, $words.done).Replace($OpenMark, $words.open)
+        $paragraph = ($paragraph -replace '\(\s*\)', '' -replace '(?<=[\w\)])\s+([.,;:!?])', '$1' -replace '\s{2,}', ' ').Trim()
+        if (-not $paragraph) { continue }
+        if ($current -eq $lastLanguage) { $lines[-1] += " $paragraph" }
+        else { $lines += "[$current] $paragraph"; $lastLanguage = $current }
+    }
+
+    $text = ($lines -join "`n").Trim()
     if ($text.Length -gt $MaxChars) {
         $cut = $text.Substring(0, $MaxChars)
         $end = $cut.LastIndexOfAny([char[]]'.!?')
@@ -211,11 +283,11 @@ function Get-SpokenText([string]$markdown) {
     return $text
 }
 
-function Split-Chunks([string]$text) {
+function Split-Chunks([string]$text, [bool]$first) {
     $chunks = @()
     $current = ''
     foreach ($sentence in [regex]::Split($text, '(?<=[.!?:])\s+')) {
-        $limit = if ($chunks.Count -eq 0) { $FirstChunkChars } else { $ChunkChars }
+        $limit = if ($first -and $chunks.Count -eq 0) { $FirstChunkChars } else { $ChunkChars }
         if ($current -and ($current.Length + $sentence.Length + 1) -gt $limit) {
             $chunks += $current
             $current = $sentence
@@ -227,31 +299,59 @@ function Split-Chunks([string]$text) {
     return ,$chunks
 }
 
-function Invoke-Sapi([string]$text) {
+# Splits the spoken text (lines tagged "[xx] ") into chunks, each with its language.
+function Get-Chunks([string]$text) {
+    $chunks = @()
+    foreach ($line in ($text -split '\r?\n')) {
+        $language = $DefaultLanguage
+        if ($line -match '^\[([a-z]{2,3})\]\s?(.*)$') { $language = $Matches[1]; $line = $Matches[2] }
+        if (-not $line.Trim()) { continue }
+        foreach ($piece in (Split-Chunks $line.Trim() ($chunks.Count -eq 0))) {
+            $chunks += [pscustomobject]@{ Text = $piece; Language = $language }
+        }
+    }
+    return ,$chunks
+}
+
+function Invoke-Sapi([string]$text, [string]$language = $DefaultLanguage) {
     Add-Type -AssemblyName System.Speech
     $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-    try { $synth.SelectVoice($VoiceName) } catch {
-        # preferred voice missing: use any installed voice in the language of the edge voice
-        $culture = ($EdgeVoice -split '-')[0..1] -join '-'
-        $sameLanguage = $synth.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq $culture } | Select-Object -First 1
-        if ($sameLanguage) { $synth.SelectVoice($sameLanguage.VoiceInfo.Name) }
+    # an installed voice of the paragraph's language, female first
+    $other = $null
+    if ($language -ne $DefaultLanguage) {
+        $other = $synth.GetInstalledVoices() |
+            Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $language } |
+            Sort-Object { $_.VoiceInfo.Gender -ne 'Female' } | Select-Object -First 1
+    }
+    if ($other) { $synth.SelectVoice($other.VoiceInfo.Name) }
+    else {
+        try { $synth.SelectVoice($VoiceName) } catch {
+            # preferred voice missing: use any installed voice in the language of the edge voice
+            $culture = ($EdgeVoice -split '-')[0..1] -join '-'
+            $sameLanguage = $synth.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq $culture } | Select-Object -First 1
+            if ($sameLanguage) { $synth.SelectVoice($sameLanguage.VoiceInfo.Name) }
+        }
     }
     $synth.Rate = $Rate
     $synth.Speak($text)
 }
 
+function Invoke-SapiChunks($chunks) {
+    foreach ($chunk in $chunks) { Invoke-Sapi $chunk.Text $chunk.Language }
+}
+
 function Invoke-Announcement([string]$key) {
-    $language = ($EdgeVoice -split '-')[0]
-    if (-not $Announcements.ContainsKey($language)) { $language = 'en' }
+    $language = if ($Announcements.ContainsKey($DefaultLanguage)) { $DefaultLanguage } else { 'en' }
     Invoke-Sapi $Announcements[$language][$key]
 }
 
 # Starts edge-tts for one chunk in the background; returns the process or $null.
-function Start-EdgeSynth([string]$python, [string]$text, [string]$basePath) {
-    [IO.File]::WriteAllText("$basePath.txt", $text, [Text.Encoding]::UTF8)
+function Start-EdgeSynth([string]$python, $chunk, [string]$basePath) {
+    [IO.File]::WriteAllText("$basePath.txt", $chunk.Text, [Text.Encoding]::UTF8)
+    $voice = if ($Voices.Contains($chunk.Language)) { $Voices[$chunk.Language] } else { $EdgeVoice }
     try {
         return Start-Process $python -WindowStyle Hidden -PassThru -ArgumentList @(
-            "`"$EdgeScript`"", "`"$basePath.txt`"", "`"$basePath.mp3`"", $EdgeVoice, $EdgeRate)
+            "`"$EdgeScript`"", "`"$basePath.txt`"", "`"$basePath.mp3`"", $voice, $EdgeRate)
     } catch { return $null }
 }
 
@@ -283,26 +383,25 @@ function Invoke-Mp3([string]$path) {
 }
 
 # Plays chunk i while chunk i+1 is being synthesized; hands the rest to SAPI on any failure.
-function Invoke-Edge([string]$text) {
+function Invoke-Edge($chunks) {
     # the installer records the verified interpreter; otherwise use whatever is on PATH
     $pythonFile = Join-Path (Split-Path $EdgeScript) 'python-path.txt'
     $python = if (Test-Path $pythonFile) { (Get-Content $pythonFile -TotalCount 1).Trim() }
               else { (Get-Command python -ErrorAction SilentlyContinue).Source }
     if (-not $python -or -not (Test-Path $EdgeScript)) { return 'no python/edge_say.py' }
-    $chunks = Split-Chunks $text
     $base = [IO.Path]::Combine($StateDir, 'chunk-' + [guid]::NewGuid().ToString('N'))
     $pending = Start-EdgeSynth $python $chunks[0] "$base-0"
     for ($i = 0; $i -lt $chunks.Count; $i++) {
         $ready = Wait-EdgeSynth $pending "$base-$i"
         if (-not $ready) {
-            Invoke-Sapi (($chunks[$i..($chunks.Count - 1)]) -join ' ')
+            Invoke-SapiChunks $chunks[$i..($chunks.Count - 1)]
             return "fallback sapi at chunk $($i + 1)/$($chunks.Count)"
         }
         $pending = if ($i + 1 -lt $chunks.Count) { Start-EdgeSynth $python $chunks[$i + 1] "$base-$($i + 1)" } else { $null }
         $played = Invoke-Mp3 "$base-$i.mp3"
         Remove-Item "$base-$i.txt", "$base-$i.mp3" -ErrorAction SilentlyContinue
         if (-not $played) {
-            Invoke-Sapi (($chunks[$i..($chunks.Count - 1)]) -join ' ')
+            Invoke-SapiChunks $chunks[$i..($chunks.Count - 1)]
             return "fallback sapi (playback) at chunk $($i + 1)/$($chunks.Count)"
         }
     }
@@ -312,14 +411,17 @@ function Invoke-Edge([string]$text) {
 if ($Worker) {
     $text = [IO.File]::ReadAllText($TextFile, [Text.Encoding]::UTF8)
     Remove-Item $TextFile -ErrorAction SilentlyContinue
+    $chunks = Get-Chunks $text
+    if ($chunks.Count -eq 0) { exit 0 }
     if ($Engine -eq 'edge') {
-        $result = Invoke-Edge $text
-        if ($result -like 'no *') { Invoke-Sapi $text; $result = "fallback sapi ($result)" }
+        $result = Invoke-Edge $chunks
+        if ($result -like 'no *') { Invoke-SapiChunks $chunks; $result = "fallback sapi ($result)" }
     } else {
-        Invoke-Sapi $text
+        Invoke-SapiChunks $chunks
         $result = 'sapi'
     }
-    Write-Log "worker: $result"
+    $spokenLanguages = ($chunks | ForEach-Object { $_.Language } | Select-Object -Unique) -join ','
+    Write-Log "worker: $result, languages $spokenLanguages"
     exit 0
 }
 
@@ -432,10 +534,18 @@ $SapiByCulture = @{
     'de-DE' = 'Microsoft Hedda Desktop'
     'en-US' = 'Microsoft Zira Desktop'
     'en-GB' = 'Microsoft Hazel Desktop'
+    'pl-PL' = 'Microsoft Paulina Desktop'
+}
+# voices for paragraphs in another language than the main voice (all female, like the defaults)
+$LanguageVoices = [ordered]@{
+    'de' = 'de-DE-SeraphinaMultilingualNeural'
+    'en' = 'en-US-AvaMultilingualNeural'
+    'pl' = 'pl-PL-ZofiaNeural'
 }
 $TestSentence = @{
     'de' = 'Claude Code kann jetzt vorlesen.'
     'en' = 'Claude Code can now read its answers aloud.'
+    'pl' = [regex]::Unescape('Claude Code mo\u017Ce teraz czyta\u0107 odpowiedzi na g\u0142os.')
 }
 
 function Write-Step([string]$level, [string]$message) {
@@ -720,7 +830,12 @@ function Invoke-Install {
     Write-Step OK "Hook script: $scriptPath"
 
     $engine = if ($OfflineOnly) { 'sapi' } else { 'edge' }
-    $voiceConfig = [ordered]@{ engine = $engine; edgeVoice = $edgeVoice; edgeRate = '+0%'; sapiVoice = $sapiVoice.Name; sapiRate = 1 }
+    $otherVoices = [ordered]@{}
+    foreach ($entry in $LanguageVoices.GetEnumerator()) {
+        if ($entry.Key -ne $language) { $otherVoices[$entry.Key] = $entry.Value }
+    }
+    $voiceConfig = [ordered]@{ engine = $engine; edgeVoice = $edgeVoice; edgeRate = '+0%'; voices = $otherVoices
+                               sapiVoice = $sapiVoice.Name; sapiRate = 1 }
     $voicePath = Join-Path $ttsDir 'voice.json'
     [IO.File]::WriteAllText($voicePath, (Format-Json ($voiceConfig | ConvertTo-Json -Compress)), $Utf8NoBom)
     Write-Step OK "Voice settings: $voicePath"
