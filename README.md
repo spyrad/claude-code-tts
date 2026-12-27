@@ -45,7 +45,7 @@ Append options to the one-liner (or to `install.cmd`):
 
 | Option | Effect |
 |--------|--------|
-| `-Voice <name>` | Main online voice, e.g. `en-US-AriaNeural`, `en-GB-SoniaNeural`, `de-DE-KatjaNeural`. Default: English, or German if Windows runs in German. Paragraphs in the other two languages get the voices under `voices` in `voice.json`. List all voices: `python -m edge_tts --list-voices` |
+| `-Voice <name>` | Main online voice, e.g. `en-US-AriaNeural`, `en-GB-SoniaNeural`, `de-DE-KatjaNeural`. Default: the voice already set in `voice.json`; on a first install English, or German if Windows runs in German. Paragraphs in the other two languages get the voices under `voices` in `voice.json`. List all voices: `python -m edge_tts --list-voices` |
 | `-FallbackVoice <name>` | Offline Windows voice, e.g. `"Microsoft Zira Desktop"`. Default: a voice matching the language of `-Voice` |
 | `-OfflineOnly` | Windows voice only - no Python, **nothing is sent to an online service** |
 | `-StopHotkey <keys>` | Hotkey that stops the speech, default `CTRL+ALT+S` |
@@ -56,7 +56,8 @@ Append options to the one-liner (or to `install.cmd`):
 | `-Uninstall` | Remove everything again (see below) |
 
 The installer is safe to run repeatedly. It backs up `settings.json` before changing it
-and leaves all your other settings and hooks alone.
+and leaves all your other settings and hooks alone. Voices and speeds you set in
+`voice.json` are kept; only `engine` follows `-OfflineOnly` on every run.
 
 ## Usage
 
@@ -126,6 +127,9 @@ Start menu\Programs\Claude read again.lnk            replay hotkey
 Start menu\Programs\Claude read-aloud on-off.lnk     on/off hotkey
 %TEMP%\claude-tts\last.txt                           text of the last answer, for replay
 ```
+
+Text and audio files of interrupted speeches in `%TEMP%\claude-tts` are deleted with the
+next answer once they are an hour old, also while read-aloud is off.
 
 **Certificate bundle:** antivirus products with HTTPS scanning and many corporate proxies
 re-sign TLS traffic. edge-tts only trusts Python's certifi bundle and fails in that case.

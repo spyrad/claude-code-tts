@@ -110,6 +110,13 @@ function Stop-Speaker {
     Remove-Item $PidFile -ErrorAction SilentlyContinue
 }
 
+# Deletes the text and audio files that interrupted speeches left behind.
+function Remove-Leftovers {
+    Get-ChildItem $StateDir -ErrorAction SilentlyContinue |
+        Where-Object { ($_.Name -like 'chunk-*' -or $_.Name -like 'say-*') -and $_.LastWriteTime -lt (Get-Date).AddHours(-1) } |
+        Remove-Item -ErrorAction SilentlyContinue
+}
+
 # Replaces a running speech with a hidden worker process that speaks $text.
 function Start-Speaker([string]$text) {
     New-Item -ItemType Directory -Force $StateDir | Out-Null
@@ -429,15 +436,11 @@ try {
     # remembered even while read-aloud is off, so -Replay can read it on demand
     New-Item -ItemType Directory -Force $StateDir | Out-Null
     [IO.File]::WriteAllText($LastFile, $spoken, [Text.Encoding]::UTF8)
+    Remove-Leftovers    # also while read-aloud is off
     if (Test-Path $OffFlag) { exit 0 }
 
     Start-Speaker $spoken
     Write-Log "hook: $($spoken.Length) chars, engine $Engine"
-
-    # leftovers from interrupted speeches
-    Get-ChildItem $StateDir -Filter 'chunk-*' -ErrorAction SilentlyContinue |
-        Where-Object { $_.LastWriteTime -lt (Get-Date).AddHours(-1) } |
-        Remove-Item -ErrorAction SilentlyContinue
 } catch {
     # never disturb Claude Code - speech is best effort
     if ($DryRun) { Write-Output "ERROR: $_" }

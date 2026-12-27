@@ -7,7 +7,8 @@
 #
 # Options:
 #   -Voice <name>          edge-tts voice, e.g. en-US-AriaNeural, de-DE-KatjaNeural
-#                          (default: picked from the Windows display language)
+#                          (default: the voice already set in tts\voice.json, otherwise
+#                          picked from the Windows display language)
 #                          paragraphs in German, English or Polish get a female voice of
 #                          that language (edit "voices" in tts\voice.json to change them)
 #   -FallbackVoice <name>  offline Windows voice, e.g. "Microsoft Zira Desktop"
@@ -78,6 +79,15 @@ $TestSentence = @{
 function Write-Step([string]$level, [string]$message) {
     $color = @{ OK = 'Green'; INFO = 'Gray'; WARN = 'Yellow'; ERROR = 'Red' }[$level]
     Write-Host ('[{0}]{1}{2}' -f $level, (' ' * [Math]::Max(1, 7 - $level.Length)), $message) -ForegroundColor $color
+}
+
+# Returns the voice settings of an earlier installation, or $null.
+function Read-VoiceConfig([string]$path) {
+    if (-not (Test-Path $path)) { return $null }
+    try { return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch {
+        Write-Step WARN "$path is not valid JSON - using the default voice settings."
+        return $null
+    }
 }
 
 # Re-indents compressed JSON with two spaces (PowerShell 5.1 formats JSON badly).
@@ -297,6 +307,10 @@ function Invoke-Uninstall {
     foreach ($file in $files) {
         if (Test-Path $file) { Remove-Item $file; Write-Step OK "Removed: $file" }
     }
+    # text and audio files of interrupted speeches
+    Get-ChildItem $stateDir -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like 'chunk-*' -or $_.Name -like 'say-*' } |
+        Remove-Item -ErrorAction SilentlyContinue
     foreach ($spec in $Shortcuts) {
         $shortcut = Get-ShortcutPath $spec.Name
         if (Test-OwnShortcut $shortcut) { Remove-Item $shortcut; Write-Step OK "Removed: $shortcut" }
@@ -321,17 +335,25 @@ function Invoke-Install {
     $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
     $installed = @($synth.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo })
 
-    $edgeVoice = $Voice
+    # a rerun keeps the voices and speeds from voice.json; options override them
+    $voicePath = Join-Path $ClaudeDir 'tts\voice.json'
+    $saved = Read-VoiceConfig $voicePath
+
+    $edgeVoice = if ($Voice) { $Voice } elseif ($saved -and $saved.edgeVoice) { $saved.edgeVoice }
     if (-not $edgeVoice) {
         $edgeVoice = if ((Get-UICulture).Name -like 'de*') { 'de-DE-KatjaNeural' } else { 'en-US-AriaNeural' }
     }
     $culture = ($edgeVoice -split '-')[0..1] -join '-'
     $language = ($culture -split '-')[0]
+    $savedLanguage = if ($saved -and $saved.edgeVoice) { ($saved.edgeVoice -split '-')[0] }
 
     $sapiVoice = $null
     if ($FallbackVoice) {
         $sapiVoice = $installed | Where-Object { $_.Name -eq $FallbackVoice } | Select-Object -First 1
         if (-not $sapiVoice) { Write-Step WARN "Windows voice '$FallbackVoice' is not installed - picking another one." }
+    }
+    if (-not $sapiVoice -and $savedLanguage -eq $language) {
+        $sapiVoice = $installed | Where-Object { $_.Name -eq $saved.sapiVoice } | Select-Object -First 1
     }
     if (-not $sapiVoice -and $SapiByCulture.ContainsKey($culture)) {
         $sapiVoice = $installed | Where-Object { $_.Name -eq $SapiByCulture[$culture] } | Select-Object -First 1
@@ -358,12 +380,25 @@ function Invoke-Install {
 
     $engine = if ($OfflineOnly) { 'sapi' } else { 'edge' }
     $otherVoices = [ordered]@{}
-    foreach ($entry in $LanguageVoices.GetEnumerator()) {
-        if ($entry.Key -ne $language) { $otherVoices[$entry.Key] = $entry.Value }
+    if ($saved -and $saved.PSObject.Properties['voices']) {
+        $savedVoices = @(if ($saved.voices) { $saved.voices.PSObject.Properties })
+        foreach ($entry in $savedVoices) {
+            if ($entry.Name -ne $language) { $otherVoices[$entry.Name] = $entry.Value }
+        }
+        # a new main language: the former main voice keeps reading its own language
+        # (an empty list means "one voice for everything" and stays empty)
+        if ($savedVoices.Count -gt 0 -and $savedLanguage -and $savedLanguage -ne $language) {
+            $otherVoices[$savedLanguage] = $saved.edgeVoice
+        }
+    } else {
+        foreach ($entry in $LanguageVoices.GetEnumerator()) {
+            if ($entry.Key -ne $language) { $otherVoices[$entry.Key] = $entry.Value }
+        }
     }
-    $voiceConfig = [ordered]@{ engine = $engine; edgeVoice = $edgeVoice; edgeRate = '+0%'; voices = $otherVoices
-                               sapiVoice = $sapiVoice.Name; sapiRate = 1 }
-    $voicePath = Join-Path $ttsDir 'voice.json'
+    $edgeRate = if ($saved -and $saved.edgeRate) { $saved.edgeRate } else { '+0%' }
+    $sapiRate = if ($saved -and $null -ne $saved.sapiRate) { $saved.sapiRate } else { 1 }
+    $voiceConfig = [ordered]@{ engine = $engine; edgeVoice = $edgeVoice; edgeRate = $edgeRate; voices = $otherVoices
+                               sapiVoice = $sapiVoice.Name; sapiRate = $sapiRate }
     [IO.File]::WriteAllText($voicePath, (Format-Json ($voiceConfig | ConvertTo-Json -Compress)), $Utf8NoBom)
     Write-Step OK "Voice settings: $voicePath"
 
